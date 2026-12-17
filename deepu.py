@@ -1,19 +1,225 @@
+
+import csv
+import io
 import json
+import os
 import webbrowser
 from http.server import HTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs, unquote
 
-students = {}
+# ==========================================
+#       STUDENT GRADE CALCULATOR
+# ==========================================
 
 SUBJECTS = [
-    "Python", "Mathematics", "English",
-    "Physics", "Data Analytics"
+    "Python",
+    "Mathematics",
+    "English",
+    "Physics",
+    "Data Analytics"
 ]
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CSV_FILE = os.path.join(BASE_DIR, "student.csv")
+
+students = []
+
+
+# ==========================================
+#          CSV SAVE AND LOAD
+# ==========================================
+
+def save_students():
+    with open(CSV_FILE, "w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=["Roll", "Name"] + SUBJECTS
+        )
+        writer.writeheader()
+        writer.writerows(students)
+
+
+def load_students():
+    global students
+
+    if not os.path.exists(CSV_FILE):
+        save_students()
+        return
+
+    try:
+        with open(CSV_FILE, "r", newline="", encoding="utf-8-sig") as file:
+            reader = csv.DictReader(file)
+
+            for row in reader:
+                student = {
+                    "Roll": str(row["Roll"]).strip(),
+                    "Name": str(row["Name"]).strip()
+                }
+
+                for subject in SUBJECTS:
+                    student[subject] = int(row[subject])
+
+                students.append(student)
+
+    except (ValueError, KeyError, TypeError):
+        print("Existing CSV could not be loaded. Starting with empty records.")
+        students = []
+
+
+# ==========================================
+#             CALCULATIONS
+# ==========================================
+
+def calculate_total(student):
+    return sum(student[subject] for subject in SUBJECTS)
+
+
+def calculate_average(student):
+    return round(calculate_total(student) / len(SUBJECTS), 2)
+
+
+def calculate_result(student):
+    if any(student[subject] < 35 for subject in SUBJECTS):
+        return "Fail"
+    return "Pass"
+
+
+def student_details(student):
+    total = calculate_total(student)
+    average = calculate_average(student)
+
+    return {
+        **student,
+        "Total": total,
+        "Average": average,
+        "Percentage": average,
+        "Result": calculate_result(student)
+    }
+
+
+# ==========================================
+#               CSV IMPORT
+# ==========================================
+
+def import_csv_data(csv_text):
+    global students
+
+    csv_text = csv_text.lstrip("\ufeff").strip()
+
+    if not csv_text:
+        raise ValueError("The CSV file is empty.")
+
+    try:
+        dialect = csv.Sniffer().sniff(
+            csv_text[:2000],
+            delimiters=",;\t"
+        )
+    except csv.Error:
+        dialect = csv.excel
+
+    reader = csv.DictReader(io.StringIO(csv_text), dialect=dialect)
+
+    if not reader.fieldnames:
+        raise ValueError("CSV headings are missing.")
+
+    # Normalize column headings
+    normalized_headers = {
+        heading.strip().lower(): heading
+        for heading in reader.fieldnames
+        if heading
+    }
+
+    # Accepted heading variations
+    aliases = {
+        "roll": ["roll", "roll number", "roll no", "rollno", "id"],
+        "name": ["name", "student name", "student"],
+        "python": ["python"],
+        "mathematics": ["mathematics", "maths", "math"],
+        "english": ["english"],
+        "physics": ["physics"],
+        "data analytics": [
+            "data analytics",
+            "dataanalytics",
+            "data analysis"
+        ]
+    }
+
+    column_map = {}
+
+    for standard, variations in aliases.items():
+        for heading in variations:
+            if heading in normalized_headers:
+                column_map[standard] = normalized_headers[heading]
+                break
+
+    required = ["roll", "name"] + [
+        subject.lower() for subject in SUBJECTS
+    ]
+
+    missing = [field for field in required if field not in column_map]
+
+    if missing:
+        raise ValueError(
+            "Missing CSV columns: " + ", ".join(missing)
+            + ". Required columns: Roll, Name, "
+            + ", ".join(SUBJECTS)
+        )
+
+    existing_rolls = {student["Roll"] for student in students}
+    imported = 0
+    skipped = 0
+
+    for row in reader:
+        try:
+            roll = str(row[column_map["roll"]]).strip()
+            name = str(row[column_map["name"]]).strip()
+
+            if not roll or not name or roll in existing_rolls:
+                skipped += 1
+                continue
+
+            student = {
+                "Roll": roll,
+                "Name": name
+            }
+
+            for subject in SUBJECTS:
+                value = str(
+                    row[column_map[subject.lower()]]
+                ).strip()
+
+                mark = int(value)
+
+                if mark < 0 or mark > 100:
+                    raise ValueError("Marks must be between 0 and 100.")
+
+                student[subject] = mark
+
+            students.append(student)
+            existing_rolls.add(roll)
+            imported += 1
+
+        except (ValueError, KeyError, TypeError):
+            skipped += 1
+
+    save_students()
+
+    return {
+        "imported": imported,
+        "skipped": skipped
+    }
+
+
+# ==========================================
+#                HTML PAGE
+# ==========================================
 
 HTML = r"""
 <!DOCTYPE html>
 <html>
 <head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
 <title>Student Grade Calculator</title>
 
 <style>
@@ -21,205 +227,148 @@ HTML = r"""
     box-sizing: border-box;
     margin: 0;
     padding: 0;
+    font-family: Arial, sans-serif;
 }
 
 body {
-    font-family: Arial, sans-serif;
-    background: #eef1ff;
-    color: #25264b;
+    background: #f1f5f9;
+    color: #1e293b;
 }
 
 header {
-    background: linear-gradient(120deg, #25245e, #7259d9);
+    background: linear-gradient(120deg, #4338ca, #7c3aed);
     color: white;
+    padding: 28px;
     text-align: center;
-    padding: 35px 15px;
 }
 
 header h1 {
-    font-size: 30px;
-    margin-bottom: 10px;
-}
-
-header p {
-    color: #e5e0ff;
+    margin-bottom: 8px;
 }
 
 .container {
-    max-width: 1100px;
-    width: 94%;
+    max-width: 1200px;
     margin: 25px auto;
+    padding: 15px;
 }
 
-.stats {
+.cards {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 15px;
-    margin-bottom: 22px;
-}
-
-.card, .panel {
-    background: white;
-    padding: 22px;
-    border-radius: 14px;
-    box-shadow: 0 5px 18px #25245e12;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 18px;
+    margin-bottom: 25px;
 }
 
 .card {
-    text-align: center;
-    border-bottom: 4px solid #7159d5;
+    background: white;
+    padding: 22px;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px #00000012;
 }
 
 .card h3 {
-    color: #777894;
+    color: #64748b;
     font-size: 15px;
+    margin-bottom: 12px;
 }
 
-.card p {
-    font-size: 29px;
-    color: #5b48bf;
-    font-weight: bold;
-    margin-top: 12px;
+.card h2 {
+    color: #4338ca;
+    font-size: 30px;
 }
 
 .panel {
+    background: white;
+    padding: 24px;
+    border-radius: 12px;
     margin-bottom: 22px;
+    box-shadow: 0 3px 12px #00000012;
 }
 
-h2 {
-    color: #38356f;
+.panel h2 {
     margin-bottom: 18px;
+    color: #312e81;
 }
 
 input {
-    width: 100%;
     padding: 12px;
-    margin: 7px 0;
-    border: 1px solid #d8d8eb;
-    border-radius: 8px;
-    font-size: 14px;
-}
-
-input:focus {
-    outline: 2px solid #a69aff;
-}
-
-.marks {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 8px;
-    margin: 8px 0;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    width: 100%;
+    margin: 6px 0 12px;
 }
 
 button {
-    background: #5d4bc4;
+    padding: 11px 17px;
+    background: #4f46e5;
     color: white;
-    padding: 11px 18px;
     border: none;
-    border-radius: 8px;
+    border-radius: 7px;
     cursor: pointer;
-    margin-top: 10px;
-    font-weight: bold;
+    margin: 5px 3px;
+    font-size: 14px;
 }
 
 button:hover {
-    background: #372b91;
+    background: #3730a3;
 }
 
-.delete {
-    background: #e34c65;
-    margin: 0;
-    padding: 8px 12px;
+.secondary {
+    background: #0f766e;
 }
 
-#message {
-    margin-top: 12px;
-    font-weight: bold;
+.danger {
+    background: #dc2626;
 }
 
-.output {
-    margin-top: 15px;
-    line-height: 2;
-    background: #f5f3ff;
-    padding: 15px;
-    border-radius: 10px;
+.subjects {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 850px;
+}
+
+th, td {
+    padding: 12px;
+    border-bottom: 1px solid #e2e8f0;
+    text-align: center;
+}
+
+th {
+    background: #eef2ff;
+    color: #312e81;
 }
 
 .table-wrap {
     overflow-x: auto;
 }
 
-table {
-    width: 100%;
-    min-width: 650px;
-    border-collapse: collapse;
+.result {
     margin-top: 15px;
-}
-
-th {
-    background: #5143a9;
-    color: white;
-}
-
-th, td {
-    padding: 13px 9px;
-    text-align: center;
-    border-bottom: 1px solid #e5e5ef;
-}
-
-tr:nth-child(even) {
-    background: #f5f4ff;
-}
-
-.pass {
-    color: #15945b;
-    font-weight: bold;
-}
-
-.fail {
-    color: #d83d51;
-    font-weight: bold;
-}
-
-.analysis-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
-}
-
-.analysis-grid p {
-    background: #f0eeff;
-    padding: 13px;
+    padding: 14px;
+    background: #eef2ff;
     border-radius: 8px;
-}
-
-.bar {
-    height: 15px;
-    background: #e3e0f7;
-    border-radius: 20px;
-    overflow: hidden;
-    margin-top: 12px;
-}
-
-.bar-fill {
-    height: 100%;
-    background: linear-gradient(90deg, #6553c8, #9d83ff);
+    line-height: 1.7;
 }
 
 footer {
-    background: #25245e;
-    color: white;
     text-align: center;
-    padding: 20px;
+    padding: 22px;
+    color: #64748b;
 }
 
-@media(max-width: 650px) {
-    .stats, .marks, .analysis-grid {
-        grid-template-columns: 1fr;
+@media(max-width: 600px) {
+    header {
+        padding: 22px 10px;
     }
 
-    header h1 {
-        font-size: 23px;
+    .panel {
+        padding: 16px;
     }
 }
 </style>
@@ -234,295 +383,408 @@ footer {
 
 <div class="container">
 
-    <section class="stats">
+    <div class="cards">
         <div class="card">
             <h3>Total Students</h3>
-            <p id="total">0</p>
+            <h2 id="totalStudents">0</h2>
         </div>
 
         <div class="card">
             <h3>Class Average</h3>
-            <p id="average">0</p>
+            <h2 id="classAverage">0%</h2>
         </div>
 
         <div class="card">
             <h3>Pass Percentage</h3>
-            <p id="passrate">0%</p>
+            <h2 id="passPercentage">0%</h2>
         </div>
-    </section>
 
-    <section class="panel">
+        <div class="card">
+            <h3>Class Topper</h3>
+            <h2 id="topperName" style="font-size:22px">-</h2>
+        </div>
+    </div>
+
+
+    <div class="panel">
         <h2>➕ Add New Student</h2>
 
-        <form id="studentForm">
-            <input id="roll" placeholder="Enter Roll Number" required>
-            <input id="name" placeholder="Enter Student Name" required>
+        <input id="roll" placeholder="Enter Roll Number">
+        <input id="name" placeholder="Enter Student Name">
 
-            <div class="marks">
-                <input id="Python" type="number" min="0" max="100" placeholder="Python Marks" required>
-                <input id="Mathematics" type="number" min="0" max="100" placeholder="Mathematics Marks" required>
-                <input id="English" type="number" min="0" max="100" placeholder="English Marks" required>
-                <input id="Physics" type="number" min="0" max="100" placeholder="Physics Marks" required>
-                <input id="Data Analytics" type="number" min="0" max="100" placeholder="Data Analytics Marks" required>
-            </div>
+        <div class="subjects" id="subjectInputs"></div>
 
-            <button type="submit">Add Student</button>
-        </form>
+        <button onclick="addStudent()">Add Student</button>
+    </div>
 
-        <p id="message"></p>
-    </section>
 
-    <section class="panel">
+    <div class="panel">
+        <h2>📁 Import Student CSV</h2>
+
+        <p>Select your student.csv file to import student records.</p>
+
+        <input type="file" id="csvFile" accept=".csv,text/csv">
+
+        <button class="secondary" onclick="importCSV()">
+            Import CSV
+        </button>
+
+        <p id="importMessage" class="result">
+            CSV import status will appear here.
+        </p>
+    </div>
+
+
+    <div class="panel">
         <h2>🔍 Individual Student Result</h2>
+
         <input id="searchRoll" placeholder="Enter Roll Number">
-        <button onclick="searchStudent()">Search Result</button>
-        <div id="studentResult"></div>
-    </section>
 
-    <section class="panel">
+        <button onclick="searchStudent()">Search Student</button>
+
+        <div id="searchResult" class="result">
+            Search result will appear here.
+        </div>
+    </div>
+
+
+    <div class="panel">
         <h2>🏆 Class Topper</h2>
-        <button onclick="showTopper()">Find Topper</button>
-        <div id="topper"></div>
-    </section>
 
-    <section class="panel">
+        <button onclick="findTopper()">Find Topper</button>
+
+        <div id="topperResult" class="result">
+            Click the button to find the class topper.
+        </div>
+    </div>
+
+
+    <div class="panel">
         <h2>📊 Class Analysis</h2>
-        <button onclick="showAnalysis()">Analyze Class</button>
-        <div id="analysis"></div>
-    </section>
 
-    <section class="panel">
+        <button onclick="analyzeClass()">Analyze Class</button>
+
+        <div id="analysisResult" class="result">
+            Class analysis will appear here.
+        </div>
+    </div>
+
+
+    <div class="panel">
         <h2>📋 All Student Records</h2>
+
         <button onclick="loadStudents()">Refresh Records</button>
 
         <div class="table-wrap">
             <table>
                 <thead>
                     <tr>
-                        <th>Roll No.</th>
+                        <th>Roll</th>
                         <th>Name</th>
+                        <th>Python</th>
+                        <th>Mathematics</th>
+                        <th>English</th>
+                        <th>Physics</th>
+                        <th>Data Analytics</th>
                         <th>Total</th>
                         <th>Average</th>
-                        <th>Grade</th>
                         <th>Result</th>
                         <th>Action</th>
                     </tr>
                 </thead>
-                <tbody id="records"></tbody>
+
+                <tbody id="studentTable"></tbody>
             </table>
         </div>
-    </section>
+    </div>
 
 </div>
 
 <footer>
-    ✨ Student Grade Calculator | Academic Dashboard
+    Student Grade Calculator | Python + HTML + CSS
 </footer>
 
+
 <script>
-async function api(url, options = {}) {
+
+const subjects = [
+    "Python",
+    "Mathematics",
+    "English",
+    "Physics",
+    "Data Analytics"
+];
+
+const subjectInputs = document.getElementById("subjectInputs");
+
+subjects.forEach(subject => {
+    const safeId = subject.replaceAll(" ", "");
+
+    subjectInputs.innerHTML += `
+        <div>
+            <label>${subject}</label>
+            <input type="number" id="${safeId}"
+                   placeholder="Enter marks"
+                   min="0" max="100">
+        </div>
+    `;
+});
+
+
+async function api(url, method = "GET", data = null) {
+    const options = { method };
+
+    if (data !== null) {
+        options.headers = {"Content-Type": "application/json"};
+        options.body = JSON.stringify(data);
+    }
+
     const response = await fetch(url, options);
-    const data = await response.json();
+    const result = await response.json();
 
     if (!response.ok) {
-        throw new Error(data.error || "Something went wrong");
+        throw new Error(result.error || "Something went wrong.");
     }
 
-    return data;
+    return result;
 }
 
-function safe(value) {
-    return String(value).replace(/[&<>"']/g, c => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;"
-    })[c]);
-}
-
-function message(text, error = false) {
-    const el = document.getElementById("message");
-    el.textContent = text;
-    el.style.color = error ? "#d83d51" : "#15945b";
-}
-
-document.getElementById("studentForm").addEventListener("submit",
-async function(event) {
-    event.preventDefault();
-
-    const marks = {};
-
-    ["Python", "Mathematics", "English",
-     "Physics", "Data Analytics"].forEach(subject => {
-        marks[subject] = Number(
-            document.getElementById(subject).value
-        );
-    });
-
-    try {
-        const data = await api("/api/students", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({
-                roll: document.getElementById("roll").value,
-                name: document.getElementById("name").value,
-                marks: marks
-            })
-        });
-
-        message(data.message);
-        this.reset();
-        loadStudents();
-
-    } catch(error) {
-        message(error.message, true);
-    }
-});
 
 async function loadStudents() {
     try {
         const data = await api("/api/students");
 
-        document.getElementById("records").innerHTML =
-            data.map(s => `
+        const records = data.students;
+
+        document.getElementById("totalStudents").innerText =
+            records.length;
+
+        if (records.length > 0) {
+            const average = records.reduce(
+                (sum, s) => sum + s.Average, 0
+            ) / records.length;
+
+            const passed = records.filter(
+                s => s.Result === "Pass"
+            ).length;
+
+            document.getElementById("classAverage").innerText =
+                average.toFixed(2) + "%";
+
+            document.getElementById("passPercentage").innerText =
+                ((passed / records.length) * 100).toFixed(2) + "%";
+
+            const topper = [...records].sort(
+                (a, b) => b.Total - a.Total
+            )[0];
+
+            document.getElementById("topperName").innerText =
+                topper.Name;
+
+        } else {
+            document.getElementById("classAverage").innerText = "0%";
+            document.getElementById("passPercentage").innerText = "0%";
+            document.getElementById("topperName").innerText = "-";
+        }
+
+        const table = document.getElementById("studentTable");
+        table.innerHTML = "";
+
+        records.forEach(s => {
+            table.innerHTML += `
                 <tr>
-                    <td>${safe(s.roll)}</td>
-                    <td>${safe(s.name)}</td>
-                    <td>${s.total}</td>
-                    <td>${s.average}%</td>
-                    <td>${s.grade}</td>
-                    <td class="${s.result === "PASS" ? "pass" : "fail"}">${s.result}</td>
+                    <td>${escapeHTML(s.Roll)}</td>
+                    <td>${escapeHTML(s.Name)}</td>
+                    ${subjects.map(sub => `<td>${s[sub]}</td>`).join("")}
+                    <td>${s.Total}</td>
+                    <td>${s.Average}</td>
+                    <td>${s.Result}</td>
                     <td>
-                        <button class="delete"
-                        onclick="deleteStudent('${encodeURIComponent(s.roll)}')">
-                        Delete
+                        <button class="danger"
+                            onclick="deleteStudent('${encodeURIComponent(s.Roll)}')">
+                            Delete
                         </button>
                     </td>
                 </tr>
-            `).join("");
+            `;
+        });
 
-        document.getElementById("total").textContent = data.length;
-
-        if (data.length > 0) {
-            const avg = data.reduce((sum, s) => sum + s.average, 0) / data.length;
-            const passed = data.filter(s => s.result === "PASS").length;
-
-            document.getElementById("average").textContent = avg.toFixed(2);
-            document.getElementById("passrate").textContent =
-                (passed / data.length * 100).toFixed(1) + "%";
-        } else {
-            document.getElementById("average").textContent = "0";
-            document.getElementById("passrate").textContent = "0%";
-        }
-
-    } catch(error) {
-        message(error.message, true);
+    } catch (error) {
+        alert(error.message);
     }
 }
 
-async function searchStudent() {
-    const roll = document.getElementById("searchRoll").value.trim();
-    const output = document.getElementById("studentResult");
 
-    if (!roll) {
-        output.textContent = "Please enter a roll number.";
+function escapeHTML(value) {
+    return String(value).replace(/[&<>"']/g, char => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+    })[char]);
+}
+
+
+async function addStudent() {
+    try {
+        const student = {
+            Roll: document.getElementById("roll").value.trim(),
+            Name: document.getElementById("name").value.trim()
+        };
+
+        for (const subject of subjects) {
+            const id = subject.replaceAll(" ", "");
+            student[subject] = document.getElementById(id).value;
+        }
+
+        await api("/api/add", "POST", student);
+
+        alert("Student added successfully!");
+
+        document.getElementById("roll").value = "";
+        document.getElementById("name").value = "";
+
+        subjects.forEach(subject => {
+            document.getElementById(
+                subject.replaceAll(" ", "")
+            ).value = "";
+        });
+
+        loadStudents();
+
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+
+async function importCSV() {
+    const file = document.getElementById("csvFile").files[0];
+
+    if (!file) {
+        alert("Please select a CSV file first.");
         return;
     }
 
     try {
-        const s = await api("/api/student?roll=" + encodeURIComponent(roll));
+        const csvText = await file.text();
 
-        output.innerHTML = `
-            <div class="output">
-                <h3>🎓 ${safe(s.name)}</h3>
-                <p>Roll Number: ${safe(s.roll)}</p>
-                ${Object.entries(s.marks).map(([k,v]) =>
-                    `<p>${safe(k)}: ${v}</p>`).join("")}
-                <hr>
-                <p>Total: ${s.total} / 500</p>
-                <p>Average: ${s.average}%</p>
-                <p>Grade: ${s.grade}</p>
-                <p class="${s.result === "PASS" ? "pass" : "fail"}">
-                    Result: ${s.result}
-                </p>
-            </div>
-        `;
-
-    } catch(error) {
-        output.textContent = error.message;
-    }
-}
-
-async function showTopper() {
-    const output = document.getElementById("topper");
-
-    try {
-        const s = await api("/api/topper");
-
-        output.innerHTML = `
-            <div class="output">
-                <h2>🥇 ${safe(s.name)}</h2>
-                <p>Roll Number: ${safe(s.roll)}</p>
-                <p>Total Marks: ${s.total} / 500</p>
-                <p>Average: ${s.average}%</p>
-                <p>Grade: ${s.grade}</p>
-            </div>
-        `;
-
-    } catch(error) {
-        output.textContent = error.message;
-    }
-}
-
-async function showAnalysis() {
-    const output = document.getElementById("analysis");
-
-    try {
-        const a = await api("/api/analysis");
-
-        output.innerHTML = `
-            <div class="output">
-                <div class="analysis-grid">
-                    <p>Total Students: <b>${a.total_students}</b></p>
-                    <p>Class Average: <b>${a.class_average}%</b></p>
-                    <p>Highest Average: <b>${a.highest_average}%</b></p>
-                    <p>Lowest Average: <b>${a.lowest_average}%</b></p>
-                    <p>Passed: <b class="pass">${a.pass_count}</b></p>
-                    <p>Failed: <b class="fail">${a.fail_count}</b></p>
-                </div>
-
-                <p>Pass Percentage: ${a.pass_percentage}%</p>
-                <div class="bar">
-                    <div class="bar-fill"
-                    style="width:${a.pass_percentage}%"></div>
-                </div>
-            </div>
-        `;
-
-    } catch(error) {
-        output.textContent = error.message;
-    }
-}
-
-async function deleteStudent(roll) {
-    if (!confirm("Do you want to delete this student?")) return;
-
-    try {
-        const data = await api(
-            "/api/students/" + roll,
-            {method: "DELETE"}
+        const result = await api(
+            "/api/import",
+            "POST",
+            {csv_text: csvText}
         );
 
-        message(data.message);
+        document.getElementById("importMessage").innerText =
+            "Successfully imported: " + result.imported +
+            " | Skipped: " + result.skipped;
+
+        alert("CSV import completed!");
+
         loadStudents();
 
-    } catch(error) {
-        message(error.message, true);
+    } catch (error) {
+        document.getElementById("importMessage").innerText =
+            error.message;
+
+        alert(error.message);
     }
 }
 
+
+async function searchStudent() {
+    try {
+        const roll = document.getElementById("searchRoll").value.trim();
+
+        if (!roll) {
+            alert("Enter a roll number.");
+            return;
+        }
+
+        const result = await api(
+            "/api/search?roll=" + encodeURIComponent(roll)
+        );
+
+        const s = result.student;
+
+        document.getElementById("searchResult").innerHTML = `
+            <h3>${escapeHTML(s.Name)}</h3>
+            Roll Number: ${escapeHTML(s.Roll)}<br>
+            Total Marks: ${s.Total}<br>
+            Average: ${s.Average}%<br>
+            Result: ${s.Result}
+        `;
+
+    } catch (error) {
+        document.getElementById("searchResult").innerText =
+            error.message;
+    }
+}
+
+
+async function findTopper() {
+    try {
+        const result = await api("/api/topper");
+        const s = result.student;
+
+        document.getElementById("topperResult").innerHTML = `
+            🏆 <b>${escapeHTML(s.Name)}</b><br>
+            Roll Number: ${escapeHTML(s.Roll)}<br>
+            Total Marks: ${s.Total}<br>
+            Average: ${s.Average}%<br>
+            Result: ${s.Result}
+        `;
+
+    } catch (error) {
+        document.getElementById("topperResult").innerText =
+            error.message;
+    }
+}
+
+
+async function analyzeClass() {
+    try {
+        const result = await api("/api/analysis");
+
+        document.getElementById("analysisResult").innerHTML = `
+            Total Students: ${result.total}<br>
+            Class Average: ${result.average}%<br>
+            Passed Students: ${result.passed}<br>
+            Failed Students: ${result.failed}<br>
+            Pass Percentage: ${result.pass_percentage}%
+        `;
+
+    } catch (error) {
+        document.getElementById("analysisResult").innerText =
+            error.message;
+    }
+}
+
+
+async function deleteStudent(roll) {
+    if (!confirm("Are you sure you want to delete this student?")) {
+        return;
+    }
+
+    try {
+        await api(
+            "/api/delete",
+            "POST",
+            {Roll: decodeURIComponent(roll)}
+        );
+
+        alert("Student deleted successfully!");
+        loadStudents();
+
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+
 loadStudents();
+
 </script>
 
 </body>
@@ -530,212 +792,199 @@ loadStudents();
 """
 
 
-def calculate_grade(average):
-    if average >= 90:
-        return "A+"
-    elif average >= 80:
-        return "A"
-    elif average >= 70:
-        return "B"
-    elif average >= 60:
-        return "C"
-    elif average >= 50:
-        return "D"
-    return "F"
+# ==========================================
+#              SERVER HANDLER
+# ==========================================
 
-
-def calculate_result(marks):
-    total = sum(marks.values())
-    average = total / len(SUBJECTS)
-
-    return {
-        "total": total,
-        "average": round(average, 2),
-        "highest": max(marks.values()),
-        "lowest": min(marks.values()),
-        "grade": calculate_grade(average),
-        "result": "PASS" if all(m >= 40 for m in marks.values()) else "FAIL"
-    }
-
-
-class GradeServer(BaseHTTPRequestHandler):
+class StudentHandler(BaseHTTPRequestHandler):
 
     def send_json(self, data, status=200):
         response = json.dumps(data).encode("utf-8")
+
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(response)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
+
         self.wfile.write(response)
 
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length).decode("utf-8")
+        return json.loads(body)
+
     def do_GET(self):
-        path = urlparse(self.path).path
+        from urllib.parse import urlparse, parse_qs
+
+        parsed = urlparse(self.path)
+        path = parsed.path
 
         if path == "/":
-            response = HTML.encode("utf-8")
+            page = HTML.encode("utf-8")
+
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(response)))
+            self.send_header("Content-Length", str(len(page)))
             self.end_headers()
-            self.wfile.write(response)
-            return
 
-        if path == "/api/students":
-            records = []
+            self.wfile.write(page)
 
-            for roll, student in students.items():
-                result = calculate_result(student["marks"])
-                records.append({
-                    "roll": roll,
-                    "name": student["name"],
-                    "marks": student["marks"],
-                    **result
-                })
+        elif path == "/api/students":
+            records = [student_details(s) for s in students]
+            self.send_json({"students": records})
 
-            self.send_json(records)
-            return
-
-        if path == "/api/student":
-            query = parse_qs(urlparse(self.path).query)
+        elif path == "/api/search":
+            query = parse_qs(parsed.query)
             roll = query.get("roll", [""])[0]
 
-            if roll not in students:
-                self.send_json({"error": "Student not found"}, 404)
+            for student in students:
+                if student["Roll"] == roll:
+                    self.send_json({
+                        "student": student_details(student)
+                    })
+                    return
+
+            self.send_json({"error": "Student not found."}, 404)
+
+        elif path == "/api/topper":
+            if not students:
+                self.send_json({"error": "No student records available."}, 404)
                 return
 
-            student = students[roll]
+            topper = max(students, key=calculate_total)
 
             self.send_json({
-                "roll": roll,
-                "name": student["name"],
-                "marks": student["marks"],
-                **calculate_result(student["marks"])
+                "student": student_details(topper)
             })
-            return
 
-        if path == "/api/topper":
-            if not students:
-                self.send_json({"error": "No student records available"}, 400)
+        elif path == "/api/analysis":
+            total = len(students)
+
+            if total == 0:
+                self.send_json({
+                    "total": 0,
+                    "average": 0,
+                    "passed": 0,
+                    "failed": 0,
+                    "pass_percentage": 0
+                })
                 return
-
-            roll = max(
-                students,
-                key=lambda r: calculate_result(students[r]["marks"])["average"]
-            )
-
-            student = students[roll]
-
-            self.send_json({
-                "roll": roll,
-                "name": student["name"],
-                **calculate_result(student["marks"])
-            })
-            return
-
-        if path == "/api/analysis":
-            if not students:
-                self.send_json({"error": "No student records available"}, 400)
-                return
-
-            averages = [
-                calculate_result(s["marks"])["average"]
-                for s in students.values()
-            ]
 
             passed = sum(
-                1 for s in students.values()
-                if calculate_result(s["marks"])["result"] == "PASS"
+                1 for s in students if calculate_result(s) == "Pass"
             )
+
+            average = sum(
+                calculate_average(s) for s in students
+            ) / total
 
             self.send_json({
-                "total_students": len(students),
-                "class_average": round(sum(averages) / len(averages), 2),
-                "highest_average": max(averages),
-                "lowest_average": min(averages),
-                "pass_count": passed,
-                "fail_count": len(students) - passed,
-                "pass_percentage": round(passed / len(students) * 100, 2)
+                "total": total,
+                "average": round(average, 2),
+                "passed": passed,
+                "failed": total - passed,
+                "pass_percentage": round((passed / total) * 100, 2)
             })
-            return
 
-        self.send_json({"error": "Page not found"}, 404)
+        else:
+            self.send_json({"error": "Page not found."}, 404)
 
     def do_POST(self):
-        if urlparse(self.path).path != "/api/students":
-            self.send_json({"error": "Invalid request"}, 404)
-            return
 
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            data = self.read_json()
 
-            roll = str(data["roll"]).strip()
-            name = str(data["name"]).strip()
-            marks = data["marks"]
+            if self.path == "/api/add":
 
-            if not roll or not name:
-                raise ValueError("Enter roll number and student name.")
+                roll = str(data.get("Roll", "")).strip()
+                name = str(data.get("Name", "")).strip()
 
-            if roll in students:
-                raise ValueError("Roll number already exists.")
+                if not roll or not name:
+                    raise ValueError("Enter Roll Number and Student Name.")
 
-            if not isinstance(marks, dict):
-                raise ValueError("Invalid marks.")
+                if any(s["Roll"] == roll for s in students):
+                    raise ValueError("This Roll Number already exists.")
 
-            clean_marks = {}
+                student = {
+                    "Roll": roll,
+                    "Name": name
+                }
 
-            for subject in SUBJECTS:
-                if subject not in marks:
-                    raise ValueError("Enter all five subject marks.")
+                for subject in SUBJECTS:
+                    mark = int(data.get(subject, ""))
 
-                mark = int(marks[subject])
+                    if mark < 0 or mark > 100:
+                        raise ValueError(
+                            subject + " marks must be between 0 and 100."
+                        )
 
-                if not 0 <= mark <= 100:
-                    raise ValueError("Marks must be between 0 and 100.")
+                    student[subject] = mark
 
-                clean_marks[subject] = mark
+                students.append(student)
+                save_students()
 
-            students[roll] = {
-                "name": name,
-                "marks": clean_marks
-            }
+                self.send_json({"message": "Student added successfully."})
 
-            self.send_json(
-                {"message": "Student added successfully!"},
-                201
-            )
+            elif self.path == "/api/import":
+
+                result = import_csv_data(data.get("csv_text", ""))
+
+                self.send_json({
+                    "message": "CSV imported successfully.",
+                    "imported": result["imported"],
+                    "skipped": result["skipped"]
+                })
+
+            elif self.path == "/api/delete":
+
+                roll = str(data.get("Roll", "")).strip()
+
+                original_count = len(students)
+
+                students[:] = [
+                    s for s in students if s["Roll"] != roll
+                ]
+
+                if len(students) == original_count:
+                    self.send_json({"error": "Student not found."}, 404)
+                    return
+
+                save_students()
+
+                self.send_json({"message": "Student deleted successfully."})
+
+            else:
+                self.send_json({"error": "Invalid request."}, 404)
 
         except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
             self.send_json({"error": str(error)}, 400)
 
-    def do_DELETE(self):
-        path = urlparse(self.path).path
-        roll = unquote(path.removeprefix("/api/students/"))
+        except Exception as error:
+            self.send_json({"error": "Server error: " + str(error)}, 500)
 
-        if roll not in students:
-            self.send_json({"error": "Student not found"}, 404)
-            return
 
-        del students[roll]
-        self.send_json({"message": "Student deleted successfully!"})
-
+# ==========================================
+#               RUN PROJECT
+# ==========================================
 
 if __name__ == "__main__":
 
-    server = HTTPServer(("localhost", 8000), GradeServer)
+    load_students()
 
-    print("=" * 55)
-    print("          STUDENT GRADE CALCULATOR")
-    print("=" * 55)
-    print("Dashboard: http://localhost:8000")
-    print("Server started successfully!")
-    print("Press CTRL + C to exit.")
-    print("=" * 55)
+    server = HTTPServer(("localhost", 8000), StudentHandler)
+
+    print("======================================")
+    print("   STUDENT GRADE CALCULATOR RUNNING")
+    print("======================================")
+    print("Open: http://localhost:8000")
+    print("Press CTRL + C to stop the server.")
 
     webbrowser.open("http://localhost:8000")
 
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nServer stopped successfully.")
-        server.server_close()
+        print("\nServer stopped.")
+
+    server.server_close()
